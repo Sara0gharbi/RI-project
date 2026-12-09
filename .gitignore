@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
+venv/
+ir-env/
+
+# IDE
+.vscode/
+
+# Generated results
+*.pkl
+
+# OS
+.DS_Store
+Thumbs.db
