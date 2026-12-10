@@ -112,6 +112,6 @@ if __name__ == "__main__":
     print(f"Taille du vocabulaire : {len(index['vocab'])}")
     print(f"Matrice doc-terme : {index['tf_raw'].shape}")
 
-    with open("result/index.pkl", "wb") as f:
+    with open("results/index.pkl", "wb") as f:
         pickle.dump(dict(index=index, queries=qrys, q_proc=q_proc, rels=rels), f)
     print("Index sauvegardé dans index.pkl")
