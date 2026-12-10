@@ -25,7 +25,7 @@ from BM25 import BM25
 # 1. Chargement de l'index (aucun re-prétraitement)
 # ============================================================
 parser = argparse.ArgumentParser()
-parser.add_argument("--index", type=Path, default=ROOT_DIR / "Projet RI" / "results" / "index.pkl")
+parser.add_argument("--index", type=Path, default=ROOT_DIR / "results" / "index.pkl")
 parser.add_argument("--qid", type=int, default=None, help="requête à afficher en détail")
 args = parser.parse_args()
 
