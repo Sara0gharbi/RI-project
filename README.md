@@ -34,15 +34,18 @@ Projet_RI/
 │   ├── VSM_LSI/
 │   │   ├── model.py          # VSM and LSI classes
 │   │   ├── run_models.py     # runs VSM + LSI on all queries
+│   │   └── test_models.py    # validation on the course examples
 │   ├── BIR/
 │   │   ├── BIR.py            # BIRWithRelevance / BIRWithoutRelevance
 │   │   ├── run_bir.py        # runs both BIR variants on all queries
+│   │   └── test_bir.py       # validation against an independent computation
 │   ├── extendedBir/
 │   │   └── extendedBir.py    # ExtendedBIRWithoutRelevance / ExtendedBIRWithRelevance
 │   │                         # + runs both variants on all queries (P@10, top 10 of one query)
 │   └── BM25/
 │       ├── BM25.py           # BM25 class (k1 = 1.2, b = 0.75)
 │       ├── run_BM25.py       # runs BM25 on all queries, detailed top 10 of one query
+│       └── test_BM25.py      # validation of the BM25 implementation
 │
 ├── preprocessing.py          # reading files, tokenization, stemming, weighting, index
 ├── test_dataset.py           # dataset sanity checks
@@ -241,3 +244,4 @@ res["BM25"][1][:10]                     # top 10 documents of query 1 with BM25
 ## References
 
 - MEDLINE test collection: <http://ir.dcs.gla.ac.uk/resources/test_collections/medl/>
+- Course notes: Chapter 4 (Boolean and vector models), Chapter 5 (LSI), Chapter 6 (probabilistic models).
