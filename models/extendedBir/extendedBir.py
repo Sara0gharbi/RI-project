@@ -37,7 +37,7 @@ import numpy as np
 # Chemins calculés à partir de l'emplacement du fichier : models/extendedBir/ -> racine
 ROOT = Path(__file__).resolve().parents[2]
 INDEX_PATH = ROOT / "results" / "index.pkl"
-OUT_DIR = ROOT / "data" / "result"
+OUT_DIR = ROOT  / "result"
 OUT_PATH = OUT_DIR / "results_ExtendedBIR.pkl"
 
 K = 10  # précision à 10
