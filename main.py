@@ -3,6 +3,8 @@ import pandas as pd
 import streamlit as st
 from preprocessing import read_med_all, read_med_qry, read_med_rel, build_index, preprocess
 from models.BIR.BIR import BIRWithRelevance, BIRWithoutRelevance
+from metriques import precision_at_k, recall_at_k, courbe_precision_rappel
+import matplotlib.pyplot as plt
 
 st.set_page_config(page_title="Lab 5 – Évaluation RI",
                    page_icon="🔎", layout="wide")
@@ -76,10 +78,36 @@ if mode == "Résultats d'une requête":
     }), hide_index=True, use_container_width=True)
 
 elif mode == "Métriques d'une requête":
-    print("afficher les metriques de chaque requete")
-
+    top = st.slider("Nombre de documents selectionnés", 5, 100, 20, step=5)
+    ranking, _ = run_model(model, qid)
+    relevant = rels[qid]
+    st.metric(f"Precision at {top}",
+              f"{precision_at_k(ranking, relevant, top):.4f}")
+    st.metric(f"Rappel at {top}", f"{recall_at_k(ranking, relevant, top):.4f}")
 elif mode == "Courbes Précision–Rappel":
-    average = st.checkbox("Moyenne sur les 30 requêtes (courbe interpolée)")
+    c1, c2 = st.columns([1, 1])
+    with c1:
+        fig, ax = plt.subplots(figsize=(7, 5))
+
+        relevant = rels[qid]
+
+        for model_name in chosen:
+            ranking, _ = run_model(model_name, qid)
+
+            precisions, rappels = courbe_precision_rappel(
+                ranking, relevant
+            )
+
+            ax.plot(rappels, precisions, label=model_name)
+
+        ax.set_xlabel("Rappel")
+        ax.set_ylabel("Précision")
+        ax.set_title(f"Courbe Précision–Rappel – Q{qid}")
+        ax.legend()
+        ax.grid(True)
+
+        st.pyplot(fig)
+        plt.close(fig)
 
 
 elif mode == "Comparaison globale (30 requêtes)":
