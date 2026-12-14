@@ -312,7 +312,7 @@ res["LM_MLE"][1][:10]                   # top 10 documents of query 1 with MLE
   - [x]  MLE
   - [ ]  Laplace
   - [x]  Jelinek–Mercer (λ = 0.2)
-  - [ ]   Dirichlet
+  - [x]   Dirichlet
 - Evaluation:
   - [x] P
   - [x] R
