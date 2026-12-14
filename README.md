@@ -17,36 +17,39 @@ Every model uses the **same preprocessing pipeline**, so that the comparison is 
 
 ```
 Projet_RI/
-├── data/                     # MEDLINE collection (to be placed here)
+├── dataset/                  # MEDLINE collection
 │   ├── MED.ALL               # 1,033 documents
 │   ├── MED.QRY               # 30 queries
-│   ├── MED.REL               # relevance judgments (qrels)
-│   └── result/
-│       └── results_ExtendedBIR.pkl   # rankings of the two Extended BIR variants
+│   └── MED.REL               # relevance judgments (qrels)
 │
 ├── results/                  # generated files
 │   ├── index.pkl             # index + preprocessed queries + qrels
-│   ├── results_VSM_LSI.pkl   # rankings of VSM and LSI
+│   ├── results_LSI_VSM.pkl   # rankings of VSM and LSI
 │   ├── results_BIR.pkl       # rankings of the two BIR variants
 │   └── results_BM25.pkl      # rankings of BM25
 │
 ├── models/
 │   ├── VSM_LSI/
-│   │   ├── model.py          # VSM and LSI classes
+│   │   ├── models.py         # VSM and LSI classes
 │   │   ├── run_models.py     # runs VSM + LSI on all queries
-│   │   └── test_models.py    # validation on the course examples
 │   ├── BIR/
 │   │   ├── BIR.py            # BIRWithRelevance / BIRWithoutRelevance
-│   │   ├── run_bir.py        # runs both BIR variants on all queries
-│   │   └── test_bir.py       # validation against an independent computation
+│   │   └── run-BIR.py        # runs both BIR variants on all queries
 │   ├── extendedBir/
 │   │   └── extendedBir.py    # ExtendedBIRWithoutRelevance / ExtendedBIRWithRelevance
 │   │                         # + runs both variants on all queries (P@10, top 10 of one query)
-│   └── BM25/
+│   ├── BM25/
 │       ├── BM25.py           # BM25 class (k1 = 1.2, b = 0.75)
 │       ├── run_BM25.py       # runs BM25 on all queries, detailed top 10 of one query
-│       └── test_BM25.py      # validation of the BM25 implementation
+│       └── __init__.py
+│   ├── MLE/
+│   │   ├── MLE.py            # maximum-likelihood language model
+│   │   └── run_MLE.py        # runs MLE on all queries
+│   └── jelinekMercer/
+│       └── jelinekMercer.py  # Jelinek–Mercer (lambda)
 │
+├── main.py                   # Streamlit interface
+├── metriques.py              # precision, recall, F1, MAP and PR-curve helpers
 ├── preprocessing.py          # reading files, tokenization, stemming, weighting, index
 ├── test_dataset.py           # dataset sanity checks
 └── README.md
@@ -57,7 +60,7 @@ Projet_RI/
 Python 3.10+ is recommended.
 
 ```bash
-pip install numpy nltk
+pip install numpy pandas matplotlib nltk streamlit
 ```
 
 The English stop-word list is downloaded automatically by `preprocessing.py` on the first run.
@@ -67,19 +70,22 @@ The English stop-word list is downloaded automatically by `preprocessing.py` on 
 Always run the commands **from the project root**, in this order:
 
 ```bash
-# 1. Build the index (reads data/, writes results/index.pkl)
+# 1. Build the index (reads dataset/, writes results/index.pkl)
 python preprocessing.py
 
 # 2. Run the models (each reads results/index.pkl and writes its own .pkl)
 python models/VSM_LSI/run_models.py
-python models/BIR/run_bir.py
+python models/BIR/run-BIR.py
 python models/extendedBir/extendedBir.py    # add  --qid 5  to see the top 10 of query 5
 python models/BM25/run_BM25.py              # add  --qid 5  to see the top 10 of query 5
+python models/MLE/run_MLE.py
 
-# 3. (optional) Validate the implementations
-python models/VSM_LSI/test_models.py
-python models/BIR/test_bir.py
-python models/BM25/test_BM25.py
+# 3. Launch the interactive Streamlit interface
+streamlit run main.py
+
+# 4. (optional) Validate the implementations
+python test_dataset.py
+python test-BRI.py
 ```
 
 On Windows, the same commands work with backslashes, e.g.
@@ -174,6 +180,65 @@ RSV(q,d) = Σ_{i∈q} log( (N − n_i + 0.5) / (n_i + 0.5) ) × (k₁+1)·tf_i /
 presence/absence · `dl`: document length · `avdl`: average document length · `k₁`: term-frequency
 saturation · `b`: length normalization. BM25 never uses `MED.REL` to compute its scores.
 
+### 7. Language models
+
+#### MLE (maximum-likelihood estimation)
+The MLE model estimates a document term probability without smoothing:
+```
+P(t|d) = tf(t,d) / |d|
+P(q|d) = Π_{t∈q} P(t|d)
+score(q,d) = Σ_{t∈q} log P(t|d)
+```
+Repeated query terms are repeated in the score sum. A query term with zero probability in a
+document produces `-inf`; `MLE.rank()` excludes these documents from the returned ranking.
+
+#### Jelinek–Mercer
+Jelinek–Mercer interpolates maximum-likelihood probabilities in the document and collection:
+```
+P(w|d) = λ P_ML(w|d) + (1-λ) P_ML(w|C)
+```
+The implemented and UI-selected configuration uses `λ = 0.2`. Unlike MLE, this smoothing keeps
+out-of-vocabulary query terms neutral: terms absent from the collection do not affect the score.
+
+## Streamlit interface
+
+The interface is started with `streamlit run main.py`. It provides five evaluation modes:
+
+- **Résultats d'une requête**: ranked documents, scores, relevance labels and document excerpts.
+- **Métriques d'une requête**: P@k, R@k and F1@k for a selected model and query.
+- **Courbes Précision–Rappel**: compare one or more models on one query.
+- **Comparaison globale (30 requêtes)**: mean P@k, R@k and F1@k, plus MAP across all MEDLINE queries.
+- **Gain (%) – nDCG@20, requêtes 1–10**: reserved interface mode; nDCG/gain computation is not yet implemented.
+
+The following nine model entries are available from the shared model registry:
+
+| UI model | Implementation |
+|---|---|
+| Classic BIR with / without relevance | `BIRWithRelevance` / `BIRWithoutRelevance` |
+| Extended BIR with / without relevance | `ExtendedBIRWithRelevance` / `ExtendedBIRWithoutRelevance` |
+| VSM cosine | `VSM` |
+| LSI cosine, k = 100 | `LSI` |
+| BM25, k1 = 1.2, b = 0.75 | `BM25` |
+| MLE language model | `MLE` |
+| Jelinek–Mercer, lambda = 0.2 | `JelinekMercer` |
+
+Models are cached and relevance-aware variants receive the selected query ID. Streamlit caching
+also reuses the MEDLINE index and document rankings within a session.
+
+## Implemented evaluation measures
+
+The functions in `metriques.py` implement:
+
+- `precision_at_k(retrieved, relevant, k)`
+- `recall_at_k(retrieved, relevant, k)`
+- `f1_at_k(retrieved, relevant, k)`
+- `average_precision(retrieved, relevant)`
+- `mean_average_precision(rankings, relevant_by_query)`
+- `courbe_precision_rappel(retrieved, relevant)`
+
+Precision and recall are calculated from the top `k` returned document IDs. In the global
+comparison, mean values are computed over the 30 MEDLINE queries.
+
 ## Output format
 
 Each `results_*.pkl` file is a dictionary:
@@ -189,12 +254,15 @@ import pickle
 res = pickle.load(open("results/results_BIR.pkl", "rb"))
 res["BIR_avec_pertinence"][1][:10]      # top 10 documents of query 1
 
-res = pickle.load(open("data/result/results_ExtendedBIR.pkl", "rb"))
+res = pickle.load(open("result/results_ExtendedBIR.pkl", "rb"))
 res["ExtendedBIR_sans_pertinence"][1][:10]   # top 10 of query 1, Extended BIR without relevance
 res["ExtendedBIR_avec_pertinence"][1][:10]   # top 10 of query 1, Extended BIR with relevance
 
 res = pickle.load(open("results/results_BM25.pkl", "rb"))
 res["BM25"][1][:10]                     # top 10 documents of query 1 with BM25
+
+res = pickle.load(open("results/results_MLE.pkl", "rb"))
+res["LM_MLE"][1][:10]                   # top 10 documents of query 1 with MLE
 ```
 
 ## Design choices and caveats
@@ -218,6 +286,12 @@ res["BM25"][1][:10]                     # top 10 documents of query 1 with BM25
   removal and stemming), i.e. the sum of its row in `tf_raw`; `avdl` is the mean of `dl`. The sum runs
   over the **distinct** terms of the query. As with the BIR, the probabilistic IDF is negative for a
   term occurring in more than half of the documents (formula of the course, left unchanged).
+- **MLE**: because the model has no smoothing, repeated absent query terms or out-of-vocabulary
+  terms can exclude documents or every document from the ranking. This is inherent to maximum
+  likelihood estimation without a smoothing rule.
+- **Jelinek–Mercer**: out-of-vocabulary query terms are skipped, while in-vocabulary terms receive
+  an interpolated document/collection probability. The configured lambda is intentionally fixed at
+  0.2 in both the implementation and the UI.
 - Only the judgments of the evaluated query are used for evaluation (P@10) and, for the
   *BIR / Extended BIR with relevance data*, for the weights: there is no information leak between
   queries.
@@ -234,9 +308,25 @@ res["BM25"][1][:10]                     # top 10 documents of query 1 with BM25
 - [x] Extended BIR with / without relevance data _(`w_ij` = TF-IDF and binary `qtf_i`, as in the
       lab script, since the course does not define them)_
 - [x] BM25 (k₁ = 1.2, b = 0.75)
-- [ ] Language models: MLE, Laplace, Jelinek–Mercer (λ = 0.2), Dirichlet
-- [ ] Evaluation: P, R, F1, P@5, P@10, R-Precision, RR, DCG@20, nDCG@20, MAP, interpolated MAP,
-      precision–recall and interpolated curves, Gain (%) on queries 1–10
+- Language models:
+  - [x]  MLE
+  - [ ]  Laplace
+  - [x]  Jelinek–Mercer (λ = 0.2)
+  - [ ]   Dirichlet
+- Evaluation:
+  - [x] P
+  - [x] R
+  - [x] F1
+  - [x] precision–recall curve
+  - [ ] interpolated precision–recall  curve
+  - [x] MAP
+  - [ ] interpolated MAP
+  - [x] P@k (5,10)
+  - [ ] R-Precision
+  - [ ] RR
+  - [ ] DCG@20
+  - [ ] nDCG@20
+  - [ ] Gain (%) on queries 1–10
 - [ ] User interface (Streamlit)
 - [ ] Final report (10–20 pages)
 - [ ] _(Bonus)_ Learning to Rank

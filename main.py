@@ -5,8 +5,21 @@ import pickle
 from pathlib import Path
 from preprocessing import read_med_all, read_med_qry, read_med_rel, build_index, preprocess
 from models.BIR.BIR import BIRWithRelevance, BIRWithoutRelevance
+from models.BM25.BM25 import BM25
+from models.LSI_VSM.models import LSI, VSM
+from models.extendedBir.extendedBir import (
+    ExtendedBIRWithRelevance,
+    ExtendedBIRWithoutRelevance,
+)
+from models.jelinekMercer.jelinekMercer import JelinekMercer
 from models.MLE.MLE import MLE
-from metriques import precision_at_k, recall_at_k, courbe_precision_rappel
+from metriques import (
+    precision_at_k,
+    recall_at_k,
+    f1_at_k,
+    mean_average_precision,
+    courbe_precision_rappel,
+)
 import matplotlib.pyplot as plt
 
 st.set_page_config(page_title="Lab 5 – Évaluation RI",
@@ -22,14 +35,29 @@ def load_data():
 
 
 @st.cache_resource
-def get_models():
-    docs, queries, rels = load_data()
-    idx = build_index(docs)
-    return {
-        "BIR classique – sans pertinence": BIRWithoutRelevance(idx),
-        "BIR classique – avec pertinence": BIRWithRelevance(idx, rels),
-        "Modèle de langue – MLE": MLE(idx),
+def get_index():
+    docs, _, _ = load_data()
+    return build_index(docs)
+
+
+@st.cache_resource
+def get_model(model_name):
+    idx = get_index()
+    _, _, rels = load_data()
+    models = {
+        "BIR classique – sans pertinence": lambda: BIRWithoutRelevance(idx),
+        "BIR classique – avec pertinence": lambda: BIRWithRelevance(idx, rels),
+        "BIR étendu – sans pertinence": lambda: ExtendedBIRWithoutRelevance(idx),
+        "BIR étendu – avec pertinence": lambda: ExtendedBIRWithRelevance(idx, rels),
+        "VSM – cosinus": lambda: VSM(idx),
+        "LSI – cosinus (k = 100)": lambda: LSI(idx, k=100),
+        "BM25 (k1 = 1.2, b = 0.75)": lambda: BM25(idx, k1=1.2, b=0.75),
+        "Modèle de langue – MLE": lambda: MLE(idx),
+        "Jelinek-Mercer (λ = 0.2)": lambda: JelinekMercer(idx, lam=0.2),
     }
+    if model_name not in models:
+        raise ValueError(f"Modèle inconnu : {model_name}")
+    return models[model_name]()
 
 
 @st.cache_data
@@ -44,7 +72,18 @@ def load_ltk_rankings():
 
 
 # Modèles disponibles (BIR + LTK)
-MODELS = list(get_models().keys()) + ["LTK (Learning to Rank)"]
+MODELS = [
+    "BIR classique – sans pertinence",
+    "BIR classique – avec pertinence",
+    "BIR étendu – sans pertinence",
+    "BIR étendu – avec pertinence",
+    "VSM – cosinus",
+    "LSI – cosinus (k = 100)",
+    "BM25 (k1 = 1.2, b = 0.75)",
+    "Modèle de langue – MLE",
+    "Jelinek-Mercer (λ = 0.2)",
+    "LTK (Learning to Rank)",
+]
 
 
 @st.cache_data
@@ -63,7 +102,7 @@ def run_model(model, qid):
         return [d for d, _ in ranking], [s for _, s in ranking]
 
     # Modèles BIR (calcul à la volée)
-    m = get_models()[model]
+    m = get_model(model)
     q = preprocess(queries[qid])
     ranked = m.rank(q, qid=qid) if "avec pertinence" in model else m.rank(q)
     return [d for d, _ in ranked], [s for _, s in ranked]
@@ -111,9 +150,13 @@ elif mode == "Métriques d'une requête":
     top = st.slider("Nombre de documents selectionnés", 5, 100, 20, step=5)
     ranking, _ = run_model(model, qid)
     relevant = rels[qid]
-    st.metric(f"Precision at {top}",
-              f"{precision_at_k(ranking, relevant, top):.4f}")
-    st.metric(f"Rappel at {top}", f"{recall_at_k(ranking, relevant, top):.4f}")
+    precision = precision_at_k(ranking, relevant, top)
+    recall = recall_at_k(ranking, relevant, top)
+    f1 = f1_at_k(ranking, relevant, top)
+    precision_col, recall_col, f1_col = st.columns(3)
+    precision_col.metric(f"Précision@{top}", f"{precision:.4f}")
+    recall_col.metric(f"Rappel@{top}", f"{recall:.4f}")
+    f1_col.metric(f"F1@{top}", f"{f1:.4f}")
 elif mode == "Courbes Précision–Rappel":
     c1, c2 = st.columns([1, 1])
     with c1:
@@ -141,7 +184,37 @@ elif mode == "Courbes Précision–Rappel":
 
 
 elif mode == "Comparaison globale (30 requêtes)":
-    print("comparer tout les modeles")
+    st.subheader(f"Comparaison globale sur {len(qids)} requêtes")
+    global_metrics = []
+    for model_name in MODELS:
+        rankings = {
+            query_id: run_model(model_name, query_id)[0]
+            for query_id in qids
+        }
+        precision_scores = [
+            precision_at_k(rankings[query_id], rels.get(query_id, set()), K)
+            for query_id in qids
+        ]
+        recall_scores = [
+            recall_at_k(rankings[query_id], rels.get(query_id, set()), K)
+            for query_id in qids
+        ]
+        f1_scores = [
+            f1_at_k(rankings[query_id], rels.get(query_id, set()), K)
+            for query_id in qids
+        ]
+        global_metrics.append({
+            "Modèle": model_name,
+            f"Précision moyenne@{K}": np.mean(precision_scores),
+            f"Rappel moyen@{K}": np.mean(recall_scores),
+            f"F1 moyen@{K}": np.mean(f1_scores),
+            "MAP": mean_average_precision(rankings, rels),
+        })
+    st.dataframe(
+        pd.DataFrame(global_metrics),
+        hide_index=True,
+        use_container_width=True,
+    )
 
 else:  # Gain (%)
     base = st.selectbox("Modèle de référence", MODELS)
