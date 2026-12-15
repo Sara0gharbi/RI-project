@@ -1,7 +1,7 @@
 from models.Dirichlet.Dirichlet import Dirichlet
 from models.MLE.MLE import MLE
 from models.jelinekMercer.jelinekMercer import JelinekMercer
-from models.LSI_VSM import VSM, LSI
+from models.LSI_VSM.models import VSM, LSI
 from models.extendedBir.extendedBir import ExtendedBIRWithoutRelevance, ExtendedBIRWithRelevance
 from models.BIR.BIR import BIRWithoutRelevance, BIRWithRelevance
 from models.BM25.BM25 import BM25
@@ -11,6 +11,10 @@ import argparse
 import pickle
 import sys
 from pathlib import Path
+
+# Import NDCG from metriques module
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from metriques import ndcg_at_k, mean_ndcg
 
 # Chemins calculés à partir de l'emplacement du fichier : models/LTK/ -> racine
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -34,17 +38,25 @@ def load_or_compute_rsv(index, q_proc, rels):
         "bir_avec": BIRWithRelevance(index, rels),
         "extbir_sans": ExtendedBIRWithoutRelevance(index),
         "extbir_avec": ExtendedBIRWithRelevance(index, rels),
-        "VSM – cosinus": lambda: VSM(index),
-        "LSI – cosinus (k = 100)": lambda: LSI(index, k=100),
-        "BM25 (k1 = 1.2, b = 0.75)": lambda: BM25(index, k1=1.2, b=0.75),
-        "Modèle de langue – MLE": lambda: MLE(index),
-        "Jelinek-Mercer (λ = 0.2)": lambda: JelinekMercer(index, lam=0.2),
-        "Dirichlet (μ = 0.3·Navg)": lambda: Dirichlet(index),
+        "VSM_cosinus": lambda: VSM(index),
+        "LSI_cosinus_k100": lambda: LSI(index, k=100),
+        "BM25_k1_1.2_b_0.75": lambda: BM25(index, k1=1.2, b=0.75),
+        "MLE": lambda: MLE(index),
+        "JelinekMercer_lambda_0.2": lambda: JelinekMercer(index, lam=0.2),
+        "Dirichlet_mu_0.3Navg": lambda: Dirichlet(index),
     }
 
-    rsv = {name: {} for name in models}
+    # Instancier les modèles qui sont des lambdas
+    instantiated_models = {}
+    for name, model in models.items():
+        if callable(model) and not hasattr(model, 'rank'):
+            instantiated_models[name] = model()
+        else:
+            instantiated_models[name] = model
+
+    rsv = {name: {} for name in instantiated_models}
     for qid, tokens in q_proc.items():
-        for name, model in models.items():
+        for name, model in instantiated_models.items():
             if name in ("bir_avec", "extbir_avec"):
                 ranking = model.rank(tokens, qid=qid)
             else:
@@ -127,15 +139,44 @@ def split_data(requetes, rsv, qrels, train_ratio=0.6, val_ratio=0.2, seed=42):
 # ============================================================
 # 4. Entraînement et prédiction
 # ============================================================
+def ndcg_custom_metric(y_true, y_pred):
+    """
+    Métrique NDCG personnalisée pour LightGBM sklearn API utilisant ndcg_at_k de metriques.py.
+    y_true: labels binaires (1 = pertinent, 0 = non pertinent)
+    y_pred: scores prédits
+    """
+    from metriques import ndcg_at_k
+
+    # Pour l'API sklearn, les groupes ne sont pas passés directement
+    # On suppose que les données sont déjà groupées par requête consécutivement
+    # Mais nous n'avons pas accès aux groupes ici facilement
+    # Pour l'instant, on calcule NDCG global (non idéal pour LTR)
+
+    # Si y_true est 1D, on essaie de calculer NDCG@10 global
+    # Sinon, on suppose un seul groupe
+    if y_true.ndim == 1:
+        # Essayer de déduire les groupes - pour LTR, les données sont souvent
+        # organisées par requête consécutivement
+        # Ici on ne peut pas facilement le faire, on utilise un fallback
+        relevant = set(np.where(y_true == 1)[0])
+        ranked_indices = np.argsort(-y_pred)
+        k = min(10, len(y_pred))
+        ndcg = ndcg_at_k(ranked_indices, relevant, k)
+        return 'ndcg_custom', ndcg, True
+    else:
+        # Multi-groupe (rare)
+        return 'ndcg_custom', 0.0, True
+
+
 def train_ranker(X_train, y_train, group_train, X_val, y_val, group_val):
-    """Entraîne le LGBMRanker avec early stopping."""
+    """Entraîne le LGBMRanker avec early stopping en utilisant NDCG personnalisé."""
     ranker = LGBMRanker(
         objective="lambdarank",
         n_estimators=200,
         learning_rate=0.05,
         num_leaves=7,
         min_child_samples=5,
-        metric="ndcg",
+        metric="ndcg",  # On garde aussi le ndcg natif pour référence
         eval_at=[10],
         verbose=-1,
     )
@@ -143,7 +184,8 @@ def train_ranker(X_train, y_train, group_train, X_val, y_val, group_val):
         X_train, y_train, group=group_train,
         eval_set=[(X_val, y_val)], eval_group=[group_val],
         eval_at=[10],
-        callbacks=None,  # pas de callback custom pour garder simple
+        eval_metric=ndcg_custom_metric,  # Métrique personnalisée
+        callbacks=None,
     )
     return ranker
 
@@ -170,16 +212,16 @@ def predict_ranking(ranker, rsv, modeles, qid, top_k=10):
     return [(doc_ids[top[i]], float(scores[i])) for i in order[:top_k]]
 
 
-def evaluate_ranker(ranker, rsv, qrels, modeles, test_q):
-    """Évalue le ranker sur un ensemble de requêtes (P@10)."""
-    p10_list = []
+def evaluate_ranker(ranker, rsv, qrels, modeles, test_q, k=10):
+    """Évalue le ranker sur un ensemble de requêtes en utilisant NDCG@k de metriques.py."""
+    ndcg_list = []
     for qid in test_q:
-        ranking = predict_ranking(ranker, rsv, modeles, qid, top_k=10)
-        top10 = {d for d, _ in ranking[:10]}
+        ranking = predict_ranking(ranker, rsv, modeles, qid, top_k=k)
+        ranked_doc_ids = [d for d, _ in ranking]
         relevant = qrels.get(qid, set())
-        p10 = len(top10 & relevant) / 10
-        p10_list.append(p10)
-    return np.mean(p10_list)
+        ndcg = ndcg_at_k(ranked_doc_ids, relevant, k)
+        ndcg_list.append(ndcg)
+    return np.mean(ndcg_list)
 
 
 # ============================================================
@@ -243,13 +285,22 @@ def main():
                           X_val, y_val, group_val)
 
     # --- Évaluation ---
-    print("\nÉvaluation...")
-    train_p10 = evaluate_ranker(ranker, rsv, rels, modeles, train_q)
-    val_p10 = evaluate_ranker(ranker, rsv, rels, modeles, val_q)
-    test_p10 = evaluate_ranker(ranker, rsv, rels, modeles, test_q)
-    print(f"P@10 Train: {train_p10:.4f}")
-    print(f"P@10 Val:   {val_p10:.4f}")
-    print(f"P@10 Test:  {test_p10:.4f}")
+    print("\nÉvaluation (NDCG@10)...")
+    train_ndcg = evaluate_ranker(ranker, rsv, rels, modeles, train_q, k=10)
+    val_ndcg = evaluate_ranker(ranker, rsv, rels, modeles, val_q, k=10)
+    test_ndcg = evaluate_ranker(ranker, rsv, rels, modeles, test_q, k=10)
+    print(f"NDCG@10 Train: {train_ndcg:.4f}")
+    print(f"NDCG@10 Val:   {val_ndcg:.4f}")
+    print(f"NDCG@10 Test:  {test_ndcg:.4f}")
+
+    # Aussi évaluer avec NDCG@20 pour cohérence avec les autres métriques
+    print("\nÉvaluation (NDCG@20)...")
+    train_ndcg20 = evaluate_ranker(ranker, rsv, rels, modeles, train_q, k=20)
+    val_ndcg20 = evaluate_ranker(ranker, rsv, rels, modeles, val_q, k=20)
+    test_ndcg20 = evaluate_ranker(ranker, rsv, rels, modeles, test_q, k=20)
+    print(f"NDCG@20 Train: {train_ndcg20:.4f}")
+    print(f"NDCG@20 Val:   {val_ndcg20:.4f}")
+    print(f"NDCG@20 Test:  {test_ndcg20:.4f}")
 
     # --- Classements complets sur test ---
     print("\nGénération des classements complets...")
@@ -266,8 +317,15 @@ def main():
 
     relevant = rels.get(qid_show, set())
     ranking = all_rankings[qid_show]
+    ranked_doc_ids = [d for d, _ in ranking]
     print(f"\nRequête {qid_show} : {queries[qid_show].strip()[:100]}...")
     print(f"Termes indexés : {q_proc[qid_show]}")
+
+    # Calculer NDCG@10 et NDCG@20 pour cette requête
+    ndcg10 = ndcg_at_k(ranked_doc_ids, relevant, 10)
+    ndcg20 = ndcg_at_k(ranked_doc_ids, relevant, 20)
+    print(f"NDCG@10: {ndcg10:.4f}, NDCG@20: {ndcg20:.4f}")
+
     print("\nLTK - Top 10 (* = pertinent)")
     for rank, (doc_id, score) in enumerate(ranking[:10], 1):
         print(
