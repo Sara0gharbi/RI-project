@@ -2,7 +2,6 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import pickle
-from models.Laplace.Laplace import Laplace
 from pathlib import Path
 from preprocessing import read_med_all, read_med_qry, read_med_rel, build_index, preprocess
 from models.BIR.BIR import BIRWithRelevance, BIRWithoutRelevance
@@ -15,6 +14,7 @@ from models.extendedBir.extendedBir import (
 from models.jelinekMercer.jelinekMercer import JelinekMercer
 from models.MLE.MLE import MLE
 from models.Dirichlet.Dirichlet import Dirichlet
+from models.Laplace.Laplace import Laplace
 from metriques import (
     precision_at_k,
     recall_at_k,
@@ -66,8 +66,8 @@ def get_model(model_name):
         "LSI – cosinus (k = 100)": lambda: LSI(idx, k=100),
         "BM25 (k1 = 1.2, b = 0.75)": lambda: BM25(idx, k1=1.2, b=0.75),
         "Modèle de langue – MLE": lambda: MLE(idx),
+        "Modèle de langue – Laplace (Add-1)": lambda: Laplace(idx),
         "Jelinek-Mercer (λ = 0.2)": lambda: JelinekMercer(idx, lam=0.2),
-        "Modèle de langue – Add-1 (Laplace)": lambda: Laplace(idx),
         "Dirichlet (μ = 0.3·Navg)": lambda: Dirichlet(idx),
     }
     if model_name not in models:
@@ -96,11 +96,10 @@ MODELS = [
     "LSI – cosinus (k = 100)",
     "BM25 (k1 = 1.2, b = 0.75)",
     "Modèle de langue – MLE",
+    "Modèle de langue – Laplace (Add-1)",
     "Jelinek-Mercer (λ = 0.2)",
     "Dirichlet (μ = 0.3·Navg)",
     "LTK (Learning to Rank)",
-    "Modèle de langue – Add-1 (Laplace)",
-    
 ]
 
 
