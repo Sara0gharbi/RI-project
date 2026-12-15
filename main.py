@@ -20,6 +20,17 @@ from metriques import (
     f1_at_k,
     mean_average_precision,
     courbe_precision_rappel,
+    courbe_interpolee,
+    courbe_interpolee_moyenne,
+    mean_interpolated_average_precision,
+    mean_reciprocal_rank,
+    r_precision,
+    reciprocal_rank,
+    average_precision,
+    dcg_at_k,
+    ndcg_at_k,
+    mean_ndcg,
+    gain_pourcentage,
 )
 import matplotlib.pyplot as plt
 
@@ -160,30 +171,42 @@ elif mode == "Métriques d'une requête":
     precision_col.metric(f"Précision@{top}", f"{precision:.4f}")
     recall_col.metric(f"Rappel@{top}", f"{recall:.4f}")
     f1_col.metric(f"F1@{top}", f"{f1:.4f}")
+    rp_col, rr_col, ap_col, dcg_col, ndcg_col = st.columns(5)
+    rp_col.metric("R-Precision", f"{r_precision(ranking, relevant):.4f}")
+    rr_col.metric("RR", f"{reciprocal_rank(ranking, relevant):.4f}")
+    ap_col.metric("AP", f"{average_precision(ranking, relevant):.4f}")
+    dcg_col.metric("DCG@20", f"{dcg_at_k(ranking, relevant, 20):.4f}")
+    ndcg_col.metric("nDCG@20", f"{ndcg_at_k(ranking, relevant, 20):.4f}")
 elif mode == "Courbes Précision–Rappel":
     c1, c2 = st.columns([1, 1])
-    with c1:
-        fig, ax = plt.subplots(figsize=(7, 5))
+    relevant = rels[qid]
+    fig1, ax1 = plt.subplots(figsize=(7, 5))
+    fig2, ax2 = plt.subplots(figsize=(7, 5))
 
-        relevant = rels[qid]
+    for model_name in chosen:
+        ranking, _ = run_model(model_name, qid)
+        precisions, rappels = courbe_precision_rappel(ranking, relevant)
+        ax1.plot(rappels, precisions, label=model_name)
+        interp, niveaux = courbe_interpolee(ranking, relevant)
+        ax2.plot(niveaux, interp, marker="o", label=model_name)
 
-        for model_name in chosen:
-            ranking, _ = run_model(model_name, qid)
-
-            precisions, rappels = courbe_precision_rappel(
-                ranking, relevant
-            )
-
-            ax.plot(rappels, precisions, label=model_name)
-
+    for ax, titre in ((ax1, f"Courbe Précision–Rappel – Q{qid}"),
+                      (ax2, f"Courbe Précision–Rappel interpolée (11 niveaux) – Q{qid}")):
         ax.set_xlabel("Rappel")
         ax.set_ylabel("Précision")
-        ax.set_title(f"Courbe Précision–Rappel – Q{qid}")
-        ax.legend()
+        ax.set_title(titre)
+        ax.set_xlim(0, 1.02)
+        ax.set_ylim(0, 1.05)
         ax.grid(True)
+        if chosen:
+            ax.legend()
 
-        st.pyplot(fig)
-        plt.close(fig)
+    with c1:
+        st.pyplot(fig1)
+    with c2:
+        st.pyplot(fig2)
+    plt.close(fig1)
+    plt.close(fig2)
 
 
 elif mode == "Comparaison globale (30 requêtes)":
@@ -211,13 +234,56 @@ elif mode == "Comparaison globale (30 requêtes)":
             f"Précision moyenne@{K}": np.mean(precision_scores),
             f"Rappel moyen@{K}": np.mean(recall_scores),
             f"F1 moyen@{K}": np.mean(f1_scores),
+            "P@5 moyenne": np.mean([
+                precision_at_k(rankings[q], rels.get(q, set()), 5) for q in qids]),
+            "P@10 moyenne": np.mean([
+                precision_at_k(rankings[q], rels.get(q, set()), 10) for q in qids]),
+            "R-Precision": np.mean([
+                r_precision(rankings[q], rels.get(q, set())) for q in qids]),
+            "MRR": mean_reciprocal_rank(rankings, rels),
+            "nDCG@20": mean_ndcg(rankings, rels, 20),
             "MAP": mean_average_precision(rankings, rels),
+            "MAP interpolée": mean_interpolated_average_precision(rankings, rels),
         })
     st.dataframe(
-        pd.DataFrame(global_metrics),
+        pd.DataFrame(global_metrics).round(4),
         hide_index=True,
         use_container_width=True,
     )
 
+    st.subheader("Courbe de précision interpolée moyenne (30 requêtes)")
+    fig, ax = plt.subplots(figsize=(8, 5))
+    for model_name in MODELS:
+        rankings = {q: run_model(model_name, q)[0] for q in qids}
+        interp, niveaux = courbe_interpolee_moyenne(rankings, rels)
+        ax.plot(niveaux, interp, marker="o", label=model_name)
+    ax.set_xlabel("Rappel")
+    ax.set_ylabel("Précision interpolée moyenne")
+    ax.set_xlim(0, 1.02)
+    ax.set_ylim(0, 1.05)
+    ax.grid(True)
+    ax.legend(fontsize=7)
+    st.pyplot(fig)
+    plt.close(fig)
+
 else:  # Gain (%)
     base = st.selectbox("Modèle de référence", MODELS)
+    first10 = qids[:10]
+    st.caption("Gain (%) = (nDCG@20 du modèle − nDCG@20 de la référence) / nDCG@20 de la "
+               "référence × 100, sur les requêtes Q1 à Q10 (nDCG@20 moyen).")
+    ndcg_par_modele = {}
+    for model_name in MODELS:
+        rankings = {q: run_model(model_name, q)[0] for q in first10}
+        ndcg_par_modele[model_name] = mean_ndcg(rankings, rels, 20, first10)
+    ndcg_base = ndcg_par_modele[base]
+    lignes = []
+    for model_name in MODELS:
+        gain = gain_pourcentage(ndcg_par_modele[model_name], ndcg_base)
+        lignes.append({
+            "Modèle": model_name,
+            "nDCG@20 moyen (Q1–Q10)": round(ndcg_par_modele[model_name], 4),
+            "Gain (%)": None if gain is None else round(gain, 2),
+        })
+    if ndcg_base == 0:
+        st.warning("Le nDCG@20 de la référence vaut 0 : gain non défini.")
+    st.dataframe(pd.DataFrame(lignes), hide_index=True, use_container_width=True)
