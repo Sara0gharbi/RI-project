@@ -1,3 +1,12 @@
+from models.Dirichlet.Dirichlet import Dirichlet
+from models.MLE.MLE import MLE
+from models.jelinekMercer.jelinekMercer import JelinekMercer
+from models.LSI_VSM import VSM, LSI
+from models.extendedBir.extendedBir import ExtendedBIRWithoutRelevance, ExtendedBIRWithRelevance
+from models.BIR.BIR import BIRWithoutRelevance, BIRWithRelevance
+from models.BM25.BM25 import BM25
+from lightgbm import LGBMRanker
+import numpy as np
 import argparse
 import pickle
 import sys
@@ -8,13 +17,8 @@ ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-import numpy as np
-from lightgbm import LGBMRanker
 
 # Import des modèles de base pour recalculer les RSV si nécessaire
-from models.BM25.BM25 import BM25
-from models.BIR.BIR import BIRWithoutRelevance, BIRWithRelevance
-from models.extendedBir.extendedBir import ExtendedBIRWithoutRelevance, ExtendedBIRWithRelevance
 
 K = 100  # nombre de candidats par requête (top-K BM25)
 
@@ -30,6 +34,12 @@ def load_or_compute_rsv(index, q_proc, rels):
         "bir_avec": BIRWithRelevance(index, rels),
         "extbir_sans": ExtendedBIRWithoutRelevance(index),
         "extbir_avec": ExtendedBIRWithRelevance(index, rels),
+        "VSM – cosinus": lambda: VSM(index),
+        "LSI – cosinus (k = 100)": lambda: LSI(index, k=100),
+        "BM25 (k1 = 1.2, b = 0.75)": lambda: BM25(index, k1=1.2, b=0.75),
+        "Modèle de langue – MLE": lambda: MLE(index),
+        "Jelinek-Mercer (λ = 0.2)": lambda: JelinekMercer(index, lam=0.2),
+        "Dirichlet (μ = 0.3·Navg)": lambda: Dirichlet(index),
     }
 
     rsv = {name: {} for name in models}
@@ -105,7 +115,8 @@ def split_data(requetes, rsv, qrels, train_ratio=0.6, val_ratio=0.2, seed=42):
 
     X_train, y_train, group_train = construire(train_q, rsv, qrels)
     X_val, y_val, group_val = construire(val_q, rsv, qrels)
-    X_test, _, _ = construire(test_q, rsv, qrels)  # y_test, group_test non utilisés
+    # y_test, group_test non utilisés
+    X_test, _, _ = construire(test_q, rsv, qrels)
 
     return (X_train, y_train, group_train,
             X_val, y_val, group_val,
@@ -175,17 +186,22 @@ def evaluate_ranker(ranker, rsv, qrels, modeles, test_q):
 # 5. Script principal
 # ============================================================
 def main():
-    parser = argparse.ArgumentParser(description="LTK - Learning to Rank sur MEDLINE")
-    parser.add_argument("--qid", type=int, default=None, help="requête à afficher en détail")
-    parser.add_argument("--train-ratio", type=float, default=0.6, help="ratio train")
-    parser.add_argument("--val-ratio", type=float, default=0.2, help="ratio validation")
+    parser = argparse.ArgumentParser(
+        description="LTK - Learning to Rank sur MEDLINE")
+    parser.add_argument("--qid", type=int, default=None,
+                        help="requête à afficher en détail")
+    parser.add_argument("--train-ratio", type=float,
+                        default=0.6, help="ratio train")
+    parser.add_argument("--val-ratio", type=float,
+                        default=0.2, help="ratio validation")
     parser.add_argument("--seed", type=int, default=42, help="seed aléatoire")
     args = parser.parse_args()
 
     # --- Chargement index + données ---
     index_path = ROOT_DIR / "results" / "index.pkl"
     if not index_path.exists():
-        raise SystemExit(f"Index introuvable : {index_path}\nLancez d'abord : python preprocessing.py")
+        raise SystemExit(
+            f"Index introuvable : {index_path}\nLancez d'abord : python preprocessing.py")
 
     with open(index_path, "rb") as f:
         data = pickle.load(f)
@@ -216,12 +232,15 @@ def main():
         val_ratio=args.val_ratio,
         seed=args.seed
     )
-    print(f"Train: {len(train_q)} requêtes, Val: {len(val_q)} requêtes, Test: {len(test_q)} requêtes")
-    print(f"X_train: {X_train.shape}, X_val: {X_val.shape}, X_test: {X_test.shape}")
+    print(
+        f"Train: {len(train_q)} requêtes, Val: {len(val_q)} requêtes, Test: {len(test_q)} requêtes")
+    print(
+        f"X_train: {X_train.shape}, X_val: {X_val.shape}, X_test: {X_test.shape}")
 
     # --- Entraînement ---
     print("\nEntraînement LGBMRanker...")
-    ranker = train_ranker(X_train, y_train, group_train, X_val, y_val, group_val)
+    ranker = train_ranker(X_train, y_train, group_train,
+                          X_val, y_val, group_val)
 
     # --- Évaluation ---
     print("\nÉvaluation...")
@@ -236,12 +255,14 @@ def main():
     print("\nGénération des classements complets...")
     all_rankings = {}
     for qid in sorted(q_proc):
-        all_rankings[qid] = predict_ranking(ranker, rsv, modeles, qid, top_k=1000)
+        all_rankings[qid] = predict_ranking(
+            ranker, rsv, modeles, qid, top_k=1000)
 
     # --- Affichage détail d'une requête ---
     qid_show = args.qid if args.qid is not None else min(q_proc)
     if qid_show not in q_proc:
-        raise SystemExit(f"Requête {qid_show} inconnue (disponibles : {min(q_proc)} à {max(q_proc)})")
+        raise SystemExit(
+            f"Requête {qid_show} inconnue (disponibles : {min(q_proc)} à {max(q_proc)})")
 
     relevant = rels.get(qid_show, set())
     ranking = all_rankings[qid_show]
@@ -249,9 +270,11 @@ def main():
     print(f"Termes indexés : {q_proc[qid_show]}")
     print("\nLTK - Top 10 (* = pertinent)")
     for rank, (doc_id, score) in enumerate(ranking[:10], 1):
-        print(f"{rank:2d}. doc {doc_id:4d}  score={score:.4f} {'*' if doc_id in relevant else ''}")
+        print(
+            f"{rank:2d}. doc {doc_id:4d}  score={score:.4f} {'*' if doc_id in relevant else ''}")
     found = [d for d, _ in ranking[:10] if d in relevant]
-    print(f"Documents pertinents dans le top 10 : {found if found else 'aucun'}  ({len(found)}/10)")
+    print(
+        f"Documents pertinents dans le top 10 : {found if found else 'aucun'}  ({len(found)}/10)")
 
     # --- Sauvegarde ---
     out_path = ROOT_DIR / "results" / "results_LTK.pkl"
